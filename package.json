@@ -1,0 +1,23 @@
+{
+  "name": "fantaufficio",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node src/game.test.js"
+  },
+  "dependencies": {
+    "@vladmandic/face-api": "1.7.15",
+    "firebase": "13.4.0",
+    "lucide-react": "1.74.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "6.3.0",
+    "vite": "8.3.8"
+  }
+}

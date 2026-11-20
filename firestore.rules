@@ -1,0 +1,95 @@
+rules_version = '2';
+
+// Fanta Ufficio. A group is an office: only its members read it. Scores are not stored anywhere:
+// the app adds up the approved captures, and these rules decide when a capture is approved.
+// Tests: test/rules.test.js on the Firestore emulator (cd test && npm install && npm test).
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function incoming() { return request.resource.data; }
+    function exactly(keys) { return incoming().keys().hasOnly(keys) && incoming().keys().hasAll(keys); }
+    function onlyChanges(keys) { return incoming().diff(resource.data).affectedKeys().hasOnly(keys); }
+    function groupPath(gid) { return /databases/$(database)/documents/groups/$(gid); }
+    function isMember(gid) { return signedIn() && exists(/databases/$(database)/documents/groups/$(gid)/members/$(me())); }
+    function isOwner(gid) { return signedIn() && get(groupPath(gid)).data.ownerId == me(); }
+    function validName(n) { return n is string && n.trim().size() >= 2 && n.size() <= 40; }
+    function validQuorum(q) { return q is int && q >= 1 && q <= 10; }
+    // name and photo come from the Google account: nobody can pass for someone else
+    function isYou() {
+      return incoming().name == request.auth.token.get('name', '')
+        && incoming().photo == request.auth.token.get('picture', '');
+    }
+
+    // users/{uid}: the list of your groups, only for you
+    match /users/{uid} {
+      allow read, delete: if signedIn() && me() == uid;
+      allow create, update: if signedIn() && me() == uid && exactly(['groups'])
+        && incoming().groups is list && incoming().groups.size() <= 20;
+    }
+
+    match /groups/{gid} {
+      // the id is the invite code: who has it can read the name before joining; listing groups is impossible
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() && gid.matches('[A-HJ-NP-Z2-9]{8}')
+        && exactly(['name', 'ownerId', 'quorum', 'createdAt'])
+        && incoming().ownerId == me() && validName(incoming().name) && validQuorum(incoming().quorum)
+        && incoming().createdAt == request.time;
+      allow update: if isOwner(gid) && onlyChanges(['name', 'quorum'])
+        && validName(incoming().name) && validQuorum(incoming().quorum);
+      allow delete: if isOwner(gid);
+
+      match /members/{uid} {
+        allow read: if isMember(gid);
+        // joining: only yourself, and the group must exist (or be created in the same batch)
+        allow create: if signedIn() && uid == me() && existsAfter(groupPath(gid))
+          && exactly(['name', 'photo', 'joinedAt']) && isYou() && incoming().joinedAt == request.time;
+        allow update: if signedIn() && uid == me() && onlyChanges(['name', 'photo']) && isYou();
+        // leaving, or the owner removing someone
+        allow delete: if signedIn() && (uid == me() || isOwner(gid));
+      }
+
+      match /messages/{mid} {
+        allow read: if isMember(gid);
+        allow create: if isMember(gid) && exactly(['uid', 'text', 'createdAt'])
+          && incoming().uid == me() && incoming().text is string
+          && incoming().text.size() >= 1 && incoming().text.size() <= 500
+          && incoming().createdAt == request.time;
+        allow delete: if isMember(gid) && (resource.data.uid == me() || isOwner(gid));
+      }
+
+      match /claims/{cid} {
+        allow read: if isMember(gid);
+        // a new capture: yours, still without votes, with the group's quorum and its photo in the same batch
+        allow create: if isMember(gid)
+          && exactly(['uid', 'cardId', 'need', 'approvals', 'rejections', 'status', 'createdAt'])
+          && incoming().uid == me() && incoming().cardId is string && incoming().cardId.size() <= 40
+          && incoming().need == get(groupPath(gid)).data.quorum
+          && incoming().approvals == [] && incoming().rejections == [] && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && getAfter(/databases/$(database)/documents/groups/$(gid)/photos/$(cid)).data.uid == me();
+        // a vote: your name added to one of the two lists, the status that follows, nothing else.
+        // Not on your own capture, not twice, not after it closed.
+        allow update: if isMember(gid) && resource.data.status == 'pending'
+          && resource.data.uid != me()
+          && !(me() in resource.data.approvals) && !(me() in resource.data.rejections)
+          && onlyChanges(['approvals', 'rejections', 'status'])
+          && ((incoming().approvals == resource.data.approvals.concat([me()]) && incoming().rejections == resource.data.rejections)
+            || (incoming().rejections == resource.data.rejections.concat([me()]) && incoming().approvals == resource.data.approvals))
+          && incoming().status == (incoming().approvals.size() >= resource.data.need ? 'approved'
+            : (incoming().rejections.size() >= resource.data.need ? 'rejected' : 'pending'));
+        allow delete: if isMember(gid) && (resource.data.uid == me() || isOwner(gid));
+      }
+
+      // the photo of a capture lives apart, so adding up scores never downloads images
+      match /photos/{cid} {
+        allow read: if isMember(gid);
+        allow create: if isMember(gid) && exactly(['uid', 'data']) && incoming().uid == me()
+          && incoming().data is string && incoming().data.size() <= 700000
+          && incoming().data.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+');
+        allow delete: if isMember(gid) && (resource.data.uid == me() || isOwner(gid));
+      }
+    }
+  }
+}
