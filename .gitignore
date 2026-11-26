@@ -8,3 +8,5 @@ dist/
 .DS_Store
 Thumbs.db
 test/package-lock.json
+
+.claude/
